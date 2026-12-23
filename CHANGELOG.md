@@ -53,7 +53,8 @@ A rewrite on the Go standard library, with no other dependencies.
   removed. Each must be greater than zero.
 - The configuration file is a defined subset of YAML, and a name it does not
   know is an error.
-- Logs are written with `log/slog`.
+- Logs are written with `log/slog`. A request path is logged without line breaks and
+  cut to 256 bytes.
 - The container image is built on a distroless base, runs as a user without
   privileges and is published to the GitHub Container Registry only.
 - Go 1.27.5 or later is needed to build.

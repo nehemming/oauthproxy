@@ -217,6 +217,8 @@ command warns if others can read it. This repository's `.gitignore` and
   token for them, as they would from the provider. Keep the proxy on the
   loopback address, or behind TLS on a network you trust.
 - Credentials, tokens and query strings are never written to the log.
+- A request path is written to the log without line breaks and cut to 256
+  bytes, so a request cannot forge a log entry or fill the log.
 - A redirect from the provider is passed back to the caller and not
   followed, so credentials are only ever sent to the configured host.
 

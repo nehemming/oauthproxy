@@ -1157,6 +1157,69 @@ func TestSecretsAreNotLogged(t *testing.T) {
 	}
 }
 
+func TestLoggable(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("a", maxLoggedPath-1)
+
+	tests := []struct{ path, want string }{
+		{"/oauth/token", "/oauth/token"},
+		{"/a\nlevel=ERROR msg=forged\r\n/token", "/alevel=ERROR msg=forged/token"},
+		{long + "b", long + "b"},
+		{long + "bc", long + "b..."},
+		{long + "\u00e9z", long + "..."}, // the cut would fall inside the two bytes of the accented letter
+	}
+
+	for _, tt := range tests {
+		if got := loggable(tt.path); got != tt.want {
+			t.Errorf("loggable(%q) = %q, want %q", tt.path, got, tt.want)
+		}
+	}
+}
+
+func TestRequestPathCannotForgeALogEntry(t *testing.T) {
+	t.Parallel()
+
+	var logs bytes.Buffer
+
+	provider := &fakeProvider{handler: func(call int, _ *http.Request) (*http.Response, error) {
+		if call == 1 {
+			return nil, errors.New("boom")
+		}
+
+		return reply(http.StatusOK, tokenJSON(call, 3600)), nil
+	}}
+	p := newTestProxy(t, provider, func(s *Settings) {
+		s.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	})
+
+	forged := "/x\nlevel=ERROR msg=forged/" + strings.Repeat("y", 100_000) + "/token"
+
+	send := func(form url.Values) {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(form.Encode()))
+		req.URL.Path = forged
+		req.Header.Set("Content-Type", formContentType)
+		p.ServeHTTP(httptest.NewRecorder(), req)
+	}
+
+	send(passwordForm("alice"))                         // fails downstream
+	send(passwordForm("alice"))                         // answered
+	send(url.Values{"grant_type": {"unsupported-one"}}) // refused
+
+	if logs.Len() == 0 {
+		t.Fatal("nothing was logged")
+	}
+
+	for line := range strings.Lines(logs.String()) {
+		if !strings.HasPrefix(line, "time=") {
+			t.Errorf("a log line does not start as an entry: %q", line[:min(len(line), 80)])
+		}
+		if len(line) > 2*maxLoggedPath+200 {
+			t.Errorf("a log line is %d bytes long", len(line))
+		}
+	}
+}
+
 func TestCacheKeyDependsOnTheProcessKey(t *testing.T) {
 	t.Parallel()
 

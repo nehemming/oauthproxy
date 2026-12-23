@@ -29,8 +29,10 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -57,6 +59,9 @@ const (
 	maxFlights = 256
 
 	expiresInField = "expires_in"
+
+	// maxLoggedPath is the most of a request path written to the log.
+	maxLoggedPath = 256
 )
 
 var (
@@ -270,7 +275,7 @@ func (p *Proxy) serveToken(w http.ResponseWriter, r *http.Request) {
 
 	tr, refused := p.parseTokenRequest(w, r)
 	if refused != nil {
-		p.log.WarnContext(r.Context(), "token request refused", "path", r.URL.Path, "reason", refused.description)
+		p.log.WarnContext(r.Context(), "token request refused", "path", loggable(r.URL.Path), "reason", refused.description)
 		writeError(w, refused.status, refused.code, refused.description)
 
 		return
@@ -284,7 +289,7 @@ func (p *Proxy) serveToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p.log.InfoContext(r.Context(), "token request answered",
-		"path", tr.path, "status", resp.status, "cached", cached)
+		"path", loggable(tr.path), "status", resp.status, "cached", cached)
 
 	p.reply(w, resp, cached)
 }
@@ -373,7 +378,7 @@ func (p *Proxy) fetch(tr *tokenRequest) (*response, error) {
 		return nil, err
 	}
 
-	p.log.InfoContext(ctx, "requesting token downstream", "path", req.URL.Path)
+	p.log.InfoContext(ctx, "requesting token downstream", "path", loggable(req.URL.Path))
 
 	// The host is the configured endpoint. Only the path and query come
 	// from the client, and they were checked when the request was parsed.
@@ -606,20 +611,39 @@ func (p *Proxy) replyFailure(w http.ResponseWriter, r *http.Request, err error) 
 	case r.Context().Err() != nil:
 		// The client has almost certainly gone. The reply is written all
 		// the same, so that a request is never answered with an empty 200.
-		p.log.InfoContext(r.Context(), "request cancelled before the token arrived", "path", r.URL.Path)
+		p.log.InfoContext(r.Context(), "request cancelled before the token arrived", "path", loggable(r.URL.Path))
 		writeError(w, http.StatusServiceUnavailable, errTemporarilyUnavailable, "request was cancelled")
 	case errors.Is(err, errClosed):
 		writeError(w, http.StatusServiceUnavailable, errTemporarilyUnavailable, "proxy is shutting down")
 	case errors.Is(err, errBusy):
-		p.log.WarnContext(r.Context(), "too many token requests in progress", "path", r.URL.Path)
+		p.log.WarnContext(r.Context(), "too many token requests in progress", "path", loggable(r.URL.Path))
 		writeError(w, http.StatusServiceUnavailable, errTemporarilyUnavailable, "too many token requests in progress")
 	case errors.Is(err, context.DeadlineExceeded):
-		p.log.ErrorContext(r.Context(), "downstream request timed out", "path", r.URL.Path)
+		p.log.ErrorContext(r.Context(), "downstream request timed out", "path", loggable(r.URL.Path))
 		writeError(w, http.StatusGatewayTimeout, errTemporarilyUnavailable, "downstream provider did not answer in time")
 	default:
-		p.log.ErrorContext(r.Context(), "downstream request failed", "path", r.URL.Path, "error", scrub(err))
+		p.log.ErrorContext(r.Context(), "downstream request failed", "path", loggable(r.URL.Path), "error", scrub(err))
 		writeError(w, http.StatusBadGateway, errServerError, "downstream provider could not be reached")
 	}
+}
+
+// loggable returns a request path in a form fit for the log: without line
+// breaks, which a client could use to forge a log entry, and cut to a
+// length that one request cannot fill the log with.
+func loggable(path string) string {
+	path = strings.ReplaceAll(path, "\n", "")
+	path = strings.ReplaceAll(path, "\r", "")
+
+	if len(path) <= maxLoggedPath {
+		return path
+	}
+
+	end := maxLoggedPath
+	for end > 0 && !utf8.RuneStart(path[end]) {
+		end-- // do not cut a character in half
+	}
+
+	return path[:end] + "..."
 }
 
 // scrub returns err without the URLs that the HTTP client adds to it. A
