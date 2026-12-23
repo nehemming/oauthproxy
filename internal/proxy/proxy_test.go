@@ -116,6 +116,38 @@ func TestCachedTokenReportsTheTimeItHasLeft(t *testing.T) {
 	}
 }
 
+func TestEscapedPathIsRefused(t *testing.T) {
+	t.Parallel()
+
+	provider := &fakeProvider{}
+	p := newTestProxy(t, provider)
+
+	// Each of these decodes to a path that would be sent on in a
+	// different form from the one the client wrote.
+	for target, want := range map[string]int{
+		"/a%2Fb/token":          http.StatusBadRequest,
+		"/a%2fb/token":          http.StatusBadRequest,
+		"/%61/token":            http.StatusBadRequest,
+		"/a/token%2F..%2Ftoken": http.StatusNotFound, // decodes to a path that climbs out
+	} {
+		if rec := post(t, p, target, passwordForm("alice")); rec.Code != want {
+			t.Errorf("%s: status %d, want %d", target, rec.Code, want)
+		}
+	}
+
+	if provider.calls() != 0 {
+		t.Errorf("the provider was called %d times, want 0", provider.calls())
+	}
+
+	// An escape that survives unchanged is passed on as it came.
+	rec := post(t, p, "/a%20b/token", passwordForm("alice"))
+	wantStatus(t, rec, http.StatusOK)
+
+	if got := provider.request(0).url; got != testEndpoint+"/a%20b/token" {
+		t.Errorf("downstream URL = %q, want the escaped space kept", got)
+	}
+}
+
 func TestTokenWithAnUnusableExpiryIsNotCached(t *testing.T) {
 	t.Parallel()
 
@@ -233,21 +265,56 @@ func TestCachedRefusalIsNotRewritten(t *testing.T) {
 	})
 }
 
-func TestCachedTokenNeverReportsLessThanOneSecond(t *testing.T) {
+func TestCachedTokenNeverOverstatesTheTimeLeft(t *testing.T) {
 	t.Parallel()
 
-	synctest.Test(t, func(t *testing.T) {
-		provider := &fakeProvider{handler: func(int, *http.Request) (*http.Response, error) {
-			return reply(http.StatusOK, `{"expires_in":1.5}`), nil
-		}}
-		p := newTestProxy(t, provider)
-		defer p.Close()
+	t.Run("a token is served until a second before it expires", func(t *testing.T) {
+		t.Parallel()
 
-		post(t, p, "/token", passwordForm("alice"))
-		time.Sleep(time.Second)
+		synctest.Test(t, func(t *testing.T) {
+			provider := &fakeProvider{handler: func(int, *http.Request) (*http.Response, error) {
+				return reply(http.StatusOK, `{"expires_in":10}`), nil
+			}}
+			p := newTestProxy(t, provider)
+			defer p.Close()
 
-		if got := post(t, p, "/token", passwordForm("alice")).Body.String(); got != `{"expires_in":1}` {
-			t.Errorf("body = %q, want expires_in 1", got)
+			post(t, p, "/token", passwordForm("alice"))
+			time.Sleep(8500 * time.Millisecond) // 1.5 seconds left
+
+			got := post(t, p, "/token", passwordForm("alice")).Body.String()
+			if got != `{"expires_in":1}` || provider.calls() != 1 {
+				t.Errorf("at 8.5s: body %q after %d calls, want expires_in 1 from the cache", got, provider.calls())
+			}
+
+			time.Sleep(time.Second) // half a second left, which would be reported as one
+
+			got = post(t, p, "/token", passwordForm("alice")).Body.String()
+			if got != `{"expires_in":10}` || provider.calls() != 2 {
+				t.Errorf("at 9.5s: body %q after %d calls, want a new token from the provider", got, provider.calls())
+			}
+		})
+	})
+
+	t.Run("a token that lasts a second or less is not cached", func(t *testing.T) {
+		t.Parallel()
+
+		for _, body := range []string{`{"expires_in":1}`, `{"expires_in":0.5}`} {
+			synctest.Test(t, func(t *testing.T) {
+				provider := &fakeProvider{handler: func(int, *http.Request) (*http.Response, error) {
+					return reply(http.StatusOK, body), nil
+				}}
+				p := newTestProxy(t, provider)
+				defer p.Close()
+
+				post(t, p, "/token", passwordForm("alice"))
+				time.Sleep(400 * time.Millisecond)
+
+				rec := post(t, p, "/token", passwordForm("alice"))
+				if rec.Body.String() != body || rec.Header().Get("Age") != "" || provider.calls() != 2 {
+					t.Errorf("%s: body %q, Age %q after %d calls; want a second call to the provider",
+						body, rec.Body.String(), rec.Header().Get("Age"), provider.calls())
+				}
+			})
 		}
 	})
 }

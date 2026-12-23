@@ -44,7 +44,8 @@ the proxy calls     https://provider.example/tenant/v1/token
 ```
 
 The path and query of each request are added to the downstream URL. The
-host always comes from `--downstream`.
+host always comes from `--downstream`. A path with an escaped slash (`%2F`),
+or any other escape that would be changed on the way, is refused with `400`.
 
 ### Which requests are answered
 
@@ -71,7 +72,8 @@ difference between them: the same path, query, client credentials and form.
 - A response is kept for `cacheTTL`, 15 minutes by default.
 - A successful response with `expires_in` is kept no longer than the token
   lasts, less a margin of 30 seconds (or a tenth of the token's life, if
-  that is shorter), so the cache never hands out a token about to expire.
+  that is shorter, but at least one second), so the cache never hands out
+  a token about to expire. A token that lasts a second or less is not kept.
   The token's life is counted from when the proxy sent its request, so
   time the provider takes to answer is not added to it.
 - A successful response whose `expires_in` cannot be a life, such as `0`,

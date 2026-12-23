@@ -63,6 +63,17 @@ func isTokenPath(p string) bool {
 // parseTokenRequest reads a token request from r. It returns either the
 // request or the reason it is refused.
 func (p *Proxy) parseTokenRequest(w http.ResponseWriter, r *http.Request) (*tokenRequest, *refusal) {
+	// RawPath is set when the path was escaped in a way that decoding and
+	// encoding it again would change, such as a slash sent as %2F. The
+	// downstream path is built from the decoded form, so such a request
+	// would reach a different path from the one it named. It is refused.
+	if r.URL.RawPath != "" {
+		return nil, &refusal{
+			http.StatusBadRequest, errInvalidRequest,
+			"request path has an escaped character that cannot be passed on unchanged",
+		}
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
 
 	if err := r.ParseForm(); err != nil {

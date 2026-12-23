@@ -3,7 +3,7 @@
 Notable changes to oauthproxy. Versions follow
 [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 0.1.0 - 2026-12-23
 
 A rewrite on the Go standard library, with no other dependencies.
 
@@ -33,7 +33,10 @@ A rewrite on the Go standard library, with no other dependencies.
 - Requests for the same token that arrive together share one call to the
   provider.
 - A token is no longer served from the cache in the last 30 seconds of its
-  life, or the last tenth for a short-lived token.
+  life, or the last tenth for a short-lived token, and never in its last
+  second. A token that lasts a second or less is not cached.
+- A request path with an escaped slash, or any other escape that would be
+  changed on the way to the provider, is refused.
 - A token served from the cache has `expires_in` set to the time it has
   left. The rest of the body is unchanged.
 - The life of a token is counted from when the request for it was sent, not

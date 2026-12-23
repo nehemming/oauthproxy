@@ -47,7 +47,8 @@ const (
 
 	// expiryMargin is the most that is taken off the life of a token, so
 	// that the cache never hands out one that is about to expire. Short
-	// lived tokens give up a tenth of their life instead.
+	// lived tokens give up a tenth of their life instead, and never less
+	// than a second.
 	expiryMargin = 30 * time.Second
 
 	// writeTimeout bounds the writing of one response to a client.
@@ -480,7 +481,10 @@ func (p *Proxy) newEntry(resp *response) (entry, bool) {
 	}
 
 	e.life, e.start, e.end = life, start, end
-	e.expiry = resp.fetched.Add(min(p.ttl, life-min(expiryMargin, life/10)))
+	// The margin is never less than a second, so that a token served from
+	// the cache always has a whole second left to report.
+	margin := max(min(expiryMargin, life/10), time.Second)
+	e.expiry = resp.fetched.Add(min(p.ttl, life-margin))
 
 	return e, true
 }
