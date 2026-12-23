@@ -42,7 +42,7 @@ Some things to keep to:
   are built from them.
 
 To submit a change, fork the repository, make the change on a branch and
-open a pull request against `master`. CI must pass before a pull request is
+open a pull request against `main`. CI must pass before a pull request is
 merged.
 
 ## Releasing
