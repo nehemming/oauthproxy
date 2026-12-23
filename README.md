@@ -29,12 +29,6 @@ go install github.com/nehemming/oauthproxy@latest
 Each [release](https://github.com/nehemming/oauthproxy/releases/latest) has
 binaries for Linux, macOS and Windows, and `deb`, `rpm` and `apk` packages.
 
-A container image is published with each release:
-
-```sh
-docker pull ghcr.io/nehemming/oauthproxy
-```
-
 ## Run the proxy
 
 ```sh
@@ -78,6 +72,11 @@ difference between them: the same path, query, client credentials and form.
 - A successful response with `expires_in` is kept no longer than the token
   lasts, less a margin of 30 seconds (or a tenth of the token's life, if
   that is shorter), so the cache never hands out a token about to expire.
+  The token's life is counted from when the proxy sent its request, so
+  time the provider takes to answer is not added to it.
+- A successful response whose `expires_in` cannot be a life, such as `0`,
+  a negative number or text, is not kept. The next request tries the
+  provider again.
 - Refusals, with a status from 400 to 499, are kept as well. Sending bad
   credentials again would get the same refusal and count against the rate
   limit. If the cause of a refusal has been put right at the provider,
@@ -89,7 +88,7 @@ A response served from the cache is the provider's own body with one
 change: `expires_in` is the time the token has left, in whole seconds, and
 not the time it had when it was issued. A client that works out the expiry
 from it gets the right answer. The response also carries an `Age` header,
-the number of seconds since the provider issued it.
+the number of seconds since the proxy asked the provider for it.
 
 Requests for the same token that arrive together wait for one call to the
 provider. `poolSize` limits how many calls are in progress at once. A call
@@ -143,6 +142,11 @@ one line in square brackets. That is the whole format: it is a small part of
 YAML, and the proxy reports anything else as an error. A name it does not
 know is an error too, so a misspelling is not silently ignored.
 
+A setting written with no value, or as `~` or `null`, is left at its
+default. One written as an empty string or an empty list is set to nothing:
+`grantTypes: []` allows no grant types, which the proxy refuses to start
+with.
+
 ## HTTPS
 
 Give the proxy a certificate and key and it serves HTTPS on its port, and
@@ -159,21 +163,6 @@ Token requests carry passwords and client secrets. The proxy therefore
 refuses to serve plain HTTP on any address other than a loopback address.
 To listen elsewhere, configure TLS, or pass `--allow-plain-http` to accept
 that the credentials will cross that network unencrypted.
-
-## Docker
-
-Inside a container the loopback address cannot be reached from outside, so
-the proxy has to listen on all of the container's addresses. Publish the
-port on the host's loopback address only:
-
-```sh
-docker run --rm -p 127.0.0.1:8090:8090 ghcr.io/nehemming/oauthproxy \
-  serve --downstream https://provider.example/tenant \
-  --address 0.0.0.0 --allow-plain-http
-```
-
-The image contains the binary and CA certificates and runs as a user
-without privileges. It has no shell.
 
 ## Check a set of credentials
 
@@ -203,8 +192,8 @@ header and, if the provider refuses the client, again in the form. Add
 `"authStyle": "header"` or `"authStyle": "body"` to send them one way only.
 
 Take care with a file of credentials. Keep it readable by you alone; the
-command warns if others can read it. This repository's `.gitignore` and
-`.dockerignore` exclude files named `.secrets*`.
+command warns if others can read it. This repository's `.gitignore`
+excludes files named `.secrets*`.
 
 ## Security
 
@@ -246,15 +235,12 @@ dependencies.
 | Material | Where it is | Owner | Licence |
 |-|-|-|-|
 | Go standard library | Compiled into every binary | The Go Authors | BSD 3-Clause; the text is in [CREDITS](CREDITS) |
-| Distroless `static` base image | The container image | Google LLC and the Debian project | The image definition is Apache-2.0. The Debian packages in it (`base-files`, `ca-certificates`, `media-types`, `netbase`, `tzdata`) each carry their own licence, under `/usr/share/doc` in the image |
 
-The released archives, Linux packages and container image include `LICENSE`
-and `CREDITS`.
+The released archives and Linux packages include `LICENSE` and `CREDITS`.
 
 OAuth 2.0 is specified in [RFC 6749](https://www.rfc-editor.org/rfc/rfc6749),
 D. Hardt, Ed., "The OAuth 2.0 Authorization Framework", October 2012. The
 error codes in the proxy's own replies follow section 5.2 of that document.
 
-Go is a trademark of Google LLC. Docker is a trademark of Docker, Inc. Their
-use here is to describe what this software works with, and implies no
-endorsement.
+Go is a trademark of Google LLC. Its use here is to describe what this
+software is built with, and implies no endorsement.

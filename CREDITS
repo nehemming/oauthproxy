@@ -2,10 +2,6 @@ oauthproxy is built on the Go standard library alone and has no other
 dependencies. Every oauthproxy binary therefore contains code from the Go
 project, which is distributed under the licence below.
 
-The container image is built on the Distroless "static" base image. The
-Debian packages in that image carry their own licences, which are in the
-image under /usr/share/doc.
-
 ================================================================================
 Go (the Go programming language and its standard library)
 https://go.dev/

@@ -59,30 +59,6 @@ nfpms:
       - src: CREDITS
         dst: /usr/share/doc/oauthproxy/CREDITS
 
-dockers_v2:
-  - images:
-      - ghcr.io/nehemming/oauthproxy
-    dockerfile: build/release.Dockerfile
-    tags:
-      - "{{ .Version }}"
-      - "{{ .Major }}.{{ .Minor }}"
-      - latest
-    platforms:
-      - linux/amd64
-      - linux/arm64
-    extra_files:
-      - LICENSE
-      - CREDITS
-    labels:
-      org.opencontainers.image.title: "{{ .ProjectName }}"
-      org.opencontainers.image.description: A caching proxy for OAuth 2.0 token requests.
-      org.opencontainers.image.source: https://github.com/nehemming/oauthproxy
-      org.opencontainers.image.url: https://github.com/nehemming/oauthproxy
-      org.opencontainers.image.licenses: Apache-2.0
-      org.opencontainers.image.version: "{{ .Version }}"
-      org.opencontainers.image.revision: "{{ .FullCommit }}"
-      org.opencontainers.image.created: "{{ .CommitDate }}"
-
 snapshot:
   version_template: "{{ incpatch .Version }}-snapshot"
 

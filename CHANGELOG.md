@@ -36,6 +36,11 @@ A rewrite on the Go standard library, with no other dependencies.
   life, or the last tenth for a short-lived token.
 - A token served from the cache has `expires_in` set to the time it has
   left. The rest of the body is unchanged.
+- The life of a token is counted from when the request for it was sent, not
+  from when the response arrived.
+- A token whose `expires_in` cannot be a life, such as `0`, is not cached.
+- A setting the configuration file sets to an empty string or an empty
+  list is set to nothing, and is no longer replaced by its default.
 - Only `Content-Type`, `Content-Language`, `WWW-Authenticate`, `Retry-After`
   and `Location` are passed on from the provider's response headers.
 - A redirect from the provider is passed back, and is neither followed nor
@@ -53,10 +58,8 @@ A rewrite on the Go standard library, with no other dependencies.
   removed. Each must be greater than zero.
 - The configuration file is a defined subset of YAML, and a name it does not
   know is an error.
-- Logs are written with `log/slog`. A request path is logged without line breaks and
-  cut to 256 bytes.
-- The container image is built on a distroless base, runs as a user without
-  privileges and is published to the GitHub Container Registry only.
+- Logs are written with `log/slog`. A request path is logged without line
+  breaks and cut to 256 bytes.
 - Go 1.27.5 or later is needed to build.
 
 ### Fixed
@@ -74,5 +77,7 @@ A rewrite on the Go standard library, with no other dependencies.
 
 ### Removed
 
-- Docker Hub images and the Homebrew formula.
+- The Dockerfile and the Docker images. A release is binaries and Linux
+  packages only.
+- The Homebrew formula.
 - Building with CircleCI and CI Rocket, in favour of GitHub Actions.

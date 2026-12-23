@@ -21,8 +21,8 @@ For anything larger than a small fix, open an issue first, so the approach
 can be agreed before you spend time on it.
 
 You need Go 1.27.5 or later, [golangci-lint](https://golangci-lint.run) v2
-and `make`. Docker and [GoReleaser](https://goreleaser.com) are needed only
-for `make snapshot`.
+and `make`. [GoReleaser](https://goreleaser.com) is needed only for
+`make snapshot`.
 
 ```sh
 make check      # everything CI checks: lint, tests, vulnerability scan
@@ -48,4 +48,4 @@ merged.
 ## Releasing
 
 Pushing a tag of the form `v1.2.3` runs the release workflow, which builds
-and publishes the binaries, Linux packages and container image.
+and publishes the binaries and Linux packages.
