@@ -78,9 +78,13 @@ func relayedHeaders() []string {
 
 // response is a downstream response, as relayed to clients.
 type response struct {
-	status  int
-	header  http.Header
-	body    []byte
+	status int
+	header http.Header
+	body   []byte
+
+	// fetched is when the request for the response was sent. The life
+	// of a token is counted from then and not from when the response
+	// arrived, since the provider started counting before it answered.
 	fetched time.Time
 }
 
@@ -380,6 +384,11 @@ func (p *Proxy) fetch(tr *tokenRequest) (*response, error) {
 
 	p.log.InfoContext(ctx, "requesting token downstream", "path", loggable(req.URL.Path))
 
+	// Round strips the monotonic clock reading, so that the age of a
+	// response is measured on the wall clock. The monotonic clock stops
+	// while a machine sleeps, and a token does not stop expiring.
+	sent := time.Now().Round(0)
+
 	// The host is the configured endpoint. Only the path and query come
 	// from the client, and they were checked when the request was parsed.
 	res, err := p.client.Do(req)
@@ -407,10 +416,7 @@ func (p *Proxy) fetch(tr *tokenRequest) (*response, error) {
 		}
 	}
 
-	// Round strips the monotonic clock reading, so that the age of a
-	// response is measured on the wall clock. The monotonic clock stops
-	// while a machine sleeps, and a token does not stop expiring.
-	return &response{status: res.StatusCode, header: header, body: body, fetched: time.Now().Round(0)}, nil
+	return &response{status: res.StatusCode, header: header, body: body, fetched: sent}, nil
 }
 
 // store caches resp under key if it is a response worth keeping. The
@@ -421,8 +427,14 @@ func (p *Proxy) store(key cacheKey, resp *response) {
 		return
 	}
 
+	// A slow provider can use up the life of a token before it arrives.
+	now := time.Now()
+	if !now.Before(e.expiry) {
+		return
+	}
+
 	if _, replacing := p.cache[key]; !replacing && len(p.cache) >= p.maxEntries {
-		p.evict(resp.fetched)
+		p.evict(now)
 	}
 
 	p.cache[key] = e
@@ -433,6 +445,11 @@ func (p *Proxy) store(key cacheKey, resp *response) {
 // credentials again would only get the same answer and count against the
 // rate limit. Server errors and rate-limit replies are not, so that the
 // next request tries again, and nor is a redirect.
+//
+// A token that says when it expires is kept until shortly before then. One
+// that does not say is kept for the cache TTL. One that says something
+// that cannot be a life, such as zero, is not kept at all: it may be of no
+// use already, and the next request should get a new one.
 func (p *Proxy) newEntry(resp *response) (entry, bool) {
 	success := resp.status >= 200 && resp.status <= 299
 	refusal := resp.status >= 400 && resp.status <= 499 && resp.status != http.StatusTooManyRequests
@@ -452,9 +469,14 @@ func (p *Proxy) newEntry(resp *response) (entry, bool) {
 		return e, true
 	}
 
-	life, ok := parseLifetime(resp.body[start:end])
+	value := resp.body[start:end]
+	if string(value) == "null" {
+		return e, true // the same as not saying
+	}
+
+	life, ok := parseLifetime(value)
 	if !ok {
-		return e, true
+		return entry{}, false
 	}
 
 	e.life, e.start, e.end = life, start, end

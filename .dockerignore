@@ -1,7 +1,0 @@
-# Everything hidden, which covers .git, .github and any .secrets file.
-.*
-
-dist/
-oauthproxy
-*.exe
-*.out

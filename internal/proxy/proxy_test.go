@@ -83,7 +83,7 @@ func TestCachedTokenReportsTheTimeItHasLeft(t *testing.T) {
 			`{"meta":{"expires_in":5},"expires_in":3500}`,
 		},
 		{"no expiry", `{"access_token":"a"}`, `{"access_token":"a"}`},
-		{"unreadable expiry", `{"expires_in":"soon"}`, `{"expires_in":"soon"}`},
+		{"null expiry", `{"expires_in":null}`, `{"expires_in":null}`},
 		{"not an object", `["expires_in",3600]`, `["expires_in",3600]`},
 	}
 
@@ -114,6 +114,102 @@ func TestCachedTokenReportsTheTimeItHasLeft(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestTokenWithAnUnusableExpiryIsNotCached(t *testing.T) {
+	t.Parallel()
+
+	bodies := []string{
+		`{"access_token":"a","expires_in":0}`,
+		`{"access_token":"a","expires_in":-5}`,
+		`{"access_token":"a","expires_in":"0"}`,
+		`{"access_token":"a","expires_in":"soon"}`,
+		`{"access_token":"a","expires_in":"NaN"}`,
+		`{"access_token":"a","expires_in":0.0000000001}`,
+		`{"access_token":"a","expires_in":[1]}`,
+		`{"access_token":"a","expires_in":true}`,
+	}
+
+	for _, body := range bodies {
+		t.Run(body, func(t *testing.T) {
+			t.Parallel()
+
+			provider := &fakeProvider{handler: func(int, *http.Request) (*http.Response, error) {
+				return reply(http.StatusOK, body), nil
+			}}
+			p := newTestProxy(t, provider)
+
+			for call := 1; call <= 2; call++ {
+				rec := post(t, p, "/token", passwordForm("alice"))
+				wantStatus(t, rec, http.StatusOK)
+
+				if got := rec.Body.String(); got != body || rec.Header().Get("Age") != "" {
+					t.Errorf("call %d: body %q, Age %q; want the provider's answer, not a cached one",
+						call, got, rec.Header().Get("Age"))
+				}
+			}
+
+			if provider.calls() != 2 {
+				t.Errorf("the provider was asked %d times, want 2", provider.calls())
+			}
+		})
+	}
+}
+
+func TestTokenLifeIsCountedFromWhenTheRequestWasSent(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		provider := &fakeProvider{handler: func(int, *http.Request) (*http.Response, error) {
+			time.Sleep(20 * time.Second) // a provider that is slow to answer
+
+			return reply(http.StatusOK, `{"expires_in":3600}`), nil
+		}}
+		p := newTestProxy(t, provider)
+		defer p.Close()
+
+		if got := post(t, p, "/token", passwordForm("alice")).Body.String(); got != `{"expires_in":3600}` {
+			t.Errorf("fresh body = %q, want the provider's", got)
+		}
+
+		time.Sleep(80 * time.Second)
+
+		rec := post(t, p, "/token", passwordForm("alice"))
+		if got := rec.Body.String(); got != `{"expires_in":3500}` || rec.Header().Get("Age") != "100" {
+			t.Errorf("body %q, Age %q; want 3500 seconds left at age 100", got, rec.Header().Get("Age"))
+		}
+		if provider.calls() != 1 {
+			t.Errorf("the provider was asked %d times, want 1", provider.calls())
+		}
+	})
+}
+
+func TestTokenThatExpiredOnTheWayIsNotCached(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		provider := &fakeProvider{handler: func(int, *http.Request) (*http.Response, error) {
+			time.Sleep(20 * time.Second)
+
+			return reply(http.StatusOK, `{"expires_in":10}`), nil
+		}}
+		p := newTestProxy(t, provider)
+		defer p.Close()
+
+		post(t, p, "/token", passwordForm("alice"))
+
+		p.mu.Lock()
+		kept := len(p.cache)
+		p.mu.Unlock()
+
+		if kept != 0 {
+			t.Errorf("%d responses cached, want none: the token ran out before it arrived", kept)
+		}
+
+		if rec := post(t, p, "/token", passwordForm("alice")); rec.Header().Get("Age") != "" || provider.calls() != 2 {
+			t.Errorf("Age %q after %d calls; want a second call to the provider", rec.Header().Get("Age"), provider.calls())
+		}
+	})
 }
 
 func TestCachedRefusalIsNotRewritten(t *testing.T) {

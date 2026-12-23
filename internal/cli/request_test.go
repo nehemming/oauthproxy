@@ -222,6 +222,10 @@ func TestClientRefused(t *testing.T) {
 	}{
 		{http.StatusUnauthorized, `{"error":"invalid_client"}`, true},
 		{http.StatusUnauthorized, ``, true},
+		{http.StatusUnauthorized, `not json`, true},
+		{http.StatusUnauthorized, `{}`, true},
+		{http.StatusUnauthorized, `{"error":"invalid_grant"}`, false},
+		{http.StatusUnauthorized, `{"error":"unauthorized_client"}`, false},
 		{http.StatusBadRequest, `{"error":"invalid_client","error_description":"x"}`, true},
 		{http.StatusBadRequest, `{"error":"invalid_grant"}`, false},
 		{http.StatusBadRequest, `not json`, false},

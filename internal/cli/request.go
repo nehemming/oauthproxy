@@ -196,17 +196,20 @@ func requestToken(ctx context.Context, client *http.Client, creds *credentials) 
 }
 
 // clientRefused reports whether a response says the client credentials,
-// as opposed to anything else in the request, were not accepted.
+// as opposed to anything else in the request, were not accepted. The
+// error code in the body decides when there is one. A 401 counts only
+// when the body names no error, since a provider may also send 401 for a
+// wrong password.
 func clientRefused(status int, body []byte) bool {
-	if status == http.StatusUnauthorized {
-		return true
-	}
-
 	var reply struct {
 		Error string `json:"error"`
 	}
 
-	return json.Unmarshal(body, &reply) == nil && reply.Error == "invalid_client"
+	if json.Unmarshal(body, &reply) == nil && reply.Error != "" {
+		return reply.Error == "invalid_client"
+	}
+
+	return status == http.StatusUnauthorized
 }
 
 // sendTokenRequest makes one password grant request.

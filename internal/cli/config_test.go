@@ -11,6 +11,10 @@ import (
 	"testing"
 )
 
+// unset stands, in the tests, for a setting the file names without giving
+// it a value.
+const unset = "<unset>"
+
 func TestParseConfig(t *testing.T) {
 	t.Parallel()
 
@@ -60,9 +64,14 @@ func TestParseConfig(t *testing.T) {
 		{
 			"the ways of writing no value",
 			"serve:\n  tlsCert: ~\n  tlsKey: null # none\n  address: \"null\"\n",
-			map[string]string{"tlscert": "", "tlskey": "", "address": "null"},
+			map[string]string{"tlscert": unset, "tlskey": unset, "address": "null"},
 		},
-		{"empty value", "serve:\n  tlsCert:\n  tlsKey: # none\n", map[string]string{"tlscert": "", "tlskey": ""}},
+		{"empty value", "serve:\n  tlsCert:\n  tlsKey: # none\n", map[string]string{"tlscert": unset, "tlskey": unset}},
+		{
+			"an empty string or list is a value, which no value is not",
+			"serve:\n  grantTypes: []\n  address: \"\"\n  tlsCert: ''\n  tlsKey:\n",
+			map[string]string{"granttypes": "", "address": "", "tlscert": "", "tlskey": unset},
+		},
 		{"deeper indentation", "serve:\n      port: 1\n      timeout: 2\n", map[string]string{"port": "1", "timeout": "2"}},
 		{"windows line endings and BOM", "\ufeffserve:\r\n  port: 1\r\n", map[string]string{"port": "1"}},
 		{"trailing spaces", "serve:   \n  port: 1   \n", map[string]string{"port": "1"}},
@@ -77,7 +86,20 @@ func TestParseConfig(t *testing.T) {
 				t.Fatalf("parseConfig: %v", err)
 			}
 
-			got, present := config[serveSection]
+			section, present := config[serveSection]
+
+			var got map[string]string
+			if present {
+				got = make(map[string]string, len(section))
+			}
+
+			for name, value := range section {
+				got[name] = unset
+				if value.set {
+					got[name] = value.text
+				}
+			}
+
 			if present != (tt.want != nil) || !maps.Equal(got, tt.want) {
 				t.Errorf("serve section = %q, want %q", got, tt.want)
 			}
@@ -204,7 +226,7 @@ func TestLoadConfig(t *testing.T) {
 	writeFile(t, good, "serve:\n  port: 9001\n")
 
 	config, path, err := loadConfig(good)
-	if err != nil || path != good || config[serveSection]["port"] != "9001" {
+	if err != nil || path != good || config[serveSection]["port"].text != "9001" {
 		t.Fatalf("loadConfig = %v, %q, %v", config, path, err)
 	}
 

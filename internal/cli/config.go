@@ -18,7 +18,16 @@ const maxConfigSize = 1 << 20
 
 // configFile is a parsed configuration file: section name, then setting
 // name, then value. Names are held in lower case.
-type configFile map[string]map[string]string
+type configFile map[string]map[string]configValue
+
+// configValue is what the file gives a setting. A setting written with no
+// value, or with YAML's null, is named but not set: it takes its value
+// from elsewhere. One written as an empty string or an empty list is set,
+// to nothing.
+type configValue struct {
+	text string
+	set  bool
+}
 
 // configNames are the file names searched for when none is given.
 func configNames() []string {
@@ -109,7 +118,7 @@ func parseConfig(data []byte) (configFile, error) {
 	config := configFile{}
 
 	var (
-		section map[string]string
+		section map[string]configValue
 		indent  int
 	)
 
@@ -138,14 +147,14 @@ func parseConfig(data []byte) (configFile, error) {
 		}
 
 		if depth == 0 {
-			if value != "" {
+			if value.set {
 				return nil, lineError(number, "a setting must be indented beneath a section heading such as \"serve:\"")
 			}
 			if _, exists := config[name]; exists {
 				return nil, lineError(number, "section %q appears twice", name)
 			}
 
-			section, indent = map[string]string{}, 0
+			section, indent = map[string]configValue{}, 0
 			config[name] = section
 
 			continue
@@ -176,9 +185,9 @@ func lineError(number int, format string, args ...any) error {
 
 // splitSetting splits "name: value" into the name in lower case and the
 // value with quotes and comments removed.
-func splitSetting(body string) (name, value string, err error) {
+func splitSetting(body string) (name string, value configValue, err error) {
 	if body == "-" || strings.HasPrefix(body, "- ") {
-		return "", "", errors.New("a list must be written on one line, as [a, b]")
+		return "", configValue{}, errors.New("a list must be written on one line, as [a, b]")
 	}
 
 	end := 0
@@ -190,14 +199,14 @@ func splitSetting(body string) (name, value string, err error) {
 
 	switch {
 	case end == 0, rest == "", rest[0] != ':':
-		return "", "", errors.New("expected \"name: value\"")
+		return "", configValue{}, errors.New("expected \"name: value\"")
 	case len(rest) > 1 && rest[1] != ' ':
-		return "", "", errors.New("expected a space after the colon")
+		return "", configValue{}, errors.New("expected a space after the colon")
 	}
 
 	value, err = parseValue(strings.TrimLeft(rest[1:], " "))
 	if err != nil {
-		return "", "", err
+		return "", configValue{}, err
 	}
 
 	return strings.ToLower(body[:end]), value, nil
@@ -209,33 +218,38 @@ func isNameByte(c byte) bool {
 }
 
 // parseValue reads the value part of a setting.
-func parseValue(text string) (string, error) {
+func parseValue(text string) (configValue, error) {
 	if text == "" || text[0] == '#' {
-		return "", nil
+		return configValue{}, nil
 	}
 
 	switch text[0] {
 	case '"', '\'':
 		value, rest, err := parseQuoted(text)
 		if err != nil {
-			return "", err
+			return configValue{}, err
 		}
 		if rest = strings.TrimLeft(rest, " \t"); rest != "" && rest[0] != '#' {
-			return "", errors.New("unexpected text after the closing quote")
+			return configValue{}, errors.New("unexpected text after the closing quote")
 		}
 
-		return value, nil
+		return configValue{text: value, set: true}, nil
 	case '[':
-		return parseList(stripComment(text))
+		value, err := parseList(stripComment(text))
+		if err != nil {
+			return configValue{}, err
+		}
+
+		return configValue{text: value, set: true}, nil
 	case '{', '|', '>', '&', '*', '!', '%', '@', '`', ',', ']', '}':
-		return "", fmt.Errorf("unsupported value starting with %q: put text that starts this way in quotes", text[0])
+		return configValue{}, fmt.Errorf("unsupported value starting with %q: put text that starts this way in quotes", text[0])
 	}
 
 	switch value := stripComment(text); value {
 	case "~", "null", "Null", "NULL":
-		return "", nil // the ways YAML writes "no value"
+		return configValue{}, nil // the ways YAML writes "no value"
 	default:
-		return value, nil
+		return configValue{text: value, set: true}, nil
 	}
 }
 

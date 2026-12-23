@@ -218,8 +218,10 @@ func resolve(
 	for _, s := range settings {
 		values[s.key] = source{value: s.fallback, from: "the default"}
 
-		if value := config[serveSection][strings.ToLower(s.key)]; value != "" {
-			values[s.key] = source{value: value, from: "the configuration file"}
+		// A setting the file sets to nothing, such as an empty list, is
+		// still set: it is not replaced by the default.
+		if value := config[serveSection][strings.ToLower(s.key)]; value.set {
+			values[s.key] = source{value: value.text, from: "the configuration file"}
 		}
 		if value, ok := lookupEnv(s.env()); ok && value != "" {
 			values[s.key] = source{value: value, from: s.env()}

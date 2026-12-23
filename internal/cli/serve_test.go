@@ -65,7 +65,11 @@ func TestResolvePrecedence(t *testing.T) {
 	t.Parallel()
 
 	settings := serveSettings()
-	config := configFile{serveSection: {"port": "1001", "timeout": "11", "poolsize": "5"}}
+	config := configFile{serveSection: {
+		"port": {"1001", true}, "timeout": {"11", true}, "poolsize": {"5", true},
+		"granttypes": {"", true}, // set to nothing, which is not the same as not set
+		"address":    {},         // named with no value
+	}}
 	env := envFrom(map[string]string{"OAP_SERVE_PORT": "1002", "OAP_SERVE_TIMEOUT": "12", "OAP_SERVE_SHUTDOWN": ""})
 	given := map[string]*flagValue{keyPort: {value: "1003", set: true}, keyTimeout: {}}
 
@@ -81,6 +85,8 @@ func TestResolvePrecedence(t *testing.T) {
 		keyShutdown: {"10", "the default"}, // a blank variable is not a value
 		keyCacheTTL: {"15", "the default"},
 		keyAddress:  {"127.0.0.1", "the default"},
+
+		keyGrantTypes: {"", "the configuration file"},
 	}
 
 	for key, w := range want {
@@ -100,7 +106,7 @@ func TestResolveRefusesUnknownNames(t *testing.T) {
 		t.Errorf("unknown section: %v", err)
 	}
 
-	if _, err := resolve(settings, nil, noEnv, configFile{serveSection: {"prot": "1"}}); err == nil ||
+	if _, err := resolve(settings, nil, noEnv, configFile{serveSection: {"prot": {"1", true}}}); err == nil ||
 		!strings.Contains(err.Error(), `unknown setting "prot"`) {
 		t.Errorf("unknown setting: %v", err)
 	}
@@ -459,6 +465,9 @@ func TestServeCommandErrors(t *testing.T) {
 	bad := filepath.Join(workDir, "bad.yaml")
 	writeFile(t, bad, "serve:\n  prot: 1\n")
 
+	noGrants := filepath.Join(workDir, "no-grants.yaml")
+	writeFile(t, noGrants, "serve:\n  downstream: https://p.example\n  grantTypes: []\n")
+
 	tests := []struct {
 		name string
 		args []string
@@ -472,6 +481,12 @@ func TestServeCommandErrors(t *testing.T) {
 		{"missing config", []string{"serve", "--config", filepath.Join(workDir, "none")}, ExitError, "configuration file"},
 		{"config before command", []string{"--config", bad, "serve"}, ExitError, `unknown setting "prot"`},
 		{"config after command", []string{"serve", "--config", bad}, ExitError, `unknown setting "prot"`},
+		{"empty grant list in the file", []string{"serve", "--config", noGrants}, ExitError, "at least one grant type must be allowed"},
+		{
+			"empty grant list from the flag",
+			[]string{"serve", "--downstream", "https://p.example", "--grant-types", ""},
+			ExitError, "at least one grant type must be allowed",
+		},
 		{
 			"plain http on all interfaces",
 			[]string{"serve", "--downstream", "https://p.example", "--address", "0.0.0.0"},
