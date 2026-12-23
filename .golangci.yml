@@ -1,16 +1,129 @@
+# Lint configuration for golangci-lint v2. `golangci-lint run` must report
+# nothing; CI runs it on every push and pull request.
+version: "2"
+
 linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
   enable:
+    # Correctness.
+    - asasalint
+    - bidichk
     - bodyclose
-    - cyclop
-    - godot
-    - gofmt
-    - misspell
-    - sqlclosecheck
-    - unconvert
-    - whitespace
-    - thelper
-    - gofumpt
-    - tparallel
-    - unparam
+    - containedctx
+    - contextcheck
+    - copyloopvar
+    - durationcheck
+    - errchkjson
+    - errorlint
+    - exhaustive
+    - fatcontext
+    - forcetypeassert
+    - gocheckcompilerdirectives
+    - makezero
+    - musttag
+    - nilerr
+    - nilnesserr
+    - nilnil
+    - noctx
+    - reassign
+    - recvcheck
     - wastedassign
+    # Security.
+    - gosec
+    # Idiom and naming.
+    - asciicheck
+    - decorder
+    - dogsled
+    - errname
+    - gochecknoinits
+    - gocritic
+    - goprintffuncname
+    - iface
+    - inamedparam
+    - interfacebloat
+    - nakedret
+    - predeclared
     - revive
+    - sloglint
+    - unconvert
+    - unparam
+    # Size and complexity.
+    - cyclop
+    - gocognit
+    - nestif
+    # Modern Go and the standard library.
+    - exptostd
+    - intrange
+    - mirror
+    - modernize
+    - perfsprint
+    - prealloc
+    - usestdlibvars
+    - usetesting
+    # Comments, text and housekeeping.
+    - dupword
+    - godot
+    - godox
+    - misspell
+    - nolintlint
+    - whitespace
+    # Tests.
+    - testableexamples
+    - thelper
+    - tparallel
+    # Modules.
+    - depguard
+    - gomoddirectives
+  settings:
+    staticcheck:
+      checks: ["all"]
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment # struct layout is chosen for reading, not for size
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    exhaustive:
+      default-signifies-exhaustive: true
+    cyclop:
+      max-complexity: 15
+    gocognit:
+      min-complexity: 25
+    sloglint:
+      no-mixed-args: true
+      context: scope
+      static-msg: true
+    depguard:
+      rules:
+        # The module is built on the standard library alone. A dependency
+        # is a decision to take deliberately, by naming it here.
+        standard-library-only:
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/nehemming/oauthproxy
+  exclusions:
+    rules:
+      # Tests are tables of cases and checks, which are long by nature, and
+      # they reach into the network and the file system on purpose.
+      - path: _test\.go
+        linters:
+          - cyclop
+          - gocognit
+          - nestif
+      # The credentials in tests are made up, and the test servers answer
+      # test clients, not browsers.
+      - path: _test\.go
+        linters:
+          - gosec
+        text: "G101|G705"
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/nehemming/oauthproxy

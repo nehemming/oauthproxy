@@ -1,145 +1,258 @@
 # oauthproxy
 
-A oauth2 proxy token caching service for password authentication flows.
+A caching proxy for OAuth 2.0 token requests.
 
+[![CI](https://github.com/nehemming/oauthproxy/actions/workflows/ci.yml/badge.svg)](https://github.com/nehemming/oauthproxy/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/nehemming/oauthproxy)](https://github.com/nehemming/oauthproxy/releases/latest)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-![Status](https://img.shields.io/badge/Status-ALPHA-red?style=for-the-badge)
-[![Build Status](https://img.shields.io/circleci/build/gh/nehemming/oauthproxy/master?style=for-the-badge)](https://github.com/nehemming/oauthproxy) 
-[![Release](https://img.shields.io/github/v/release/nehemming/oauthproxy.svg?style=for-the-badge)](https://github.com/nehemming/oauthproxy/releases/latest)
-[![Coveralls](https://img.shields.io/coveralls/github/nehemming/oauthproxy?style=for-the-badge)](https://coveralls.io/github/nehemming/oauthproxy)
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=for-the-badge)](/LICENSE)
-[![GoReportCard](https://goreportcard.com/badge/github.com/nehemming/oauthproxy?test=0&style=for-the-badge)](https://goreportcard.com/report/github.com/nehemming/oauthproxy)
-[![Go Doc](https://img.shields.io/badge/godoc-reference-blue.svg?style=for-the-badge)](http://godoc.org/github.com/goreleaser/goreleaser)
-[![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-yellow.svg?style=for-the-badge)](https://conventionalcommits.org)
-[![Uses: cirocket](https://img.shields.io/badge/Uses-cirocket-orange?style=for-the-badge)](https://github.com/nehemming/cirocket)
-[![Uses: GoReleaser](https://img.shields.io/badge/uses-goreleaser-green.svg?style=for-the-badge)](https://github.com/goreleaser)
+## What it is for
 
+A test suite that logs in to a real identity provider on every test soon
+meets the provider's rate limit. oauthproxy sits between the tests and the
+provider. The first request for a token goes through to the provider; every
+later request with the same credentials gets the same answer from memory,
+until the token is close to expiring. The tests change one thing: the token
+URL they call.
 
-## Introduction
+oauthproxy keeps its cache in memory and writes nothing to disk. It is a
+tool for development and test environments, not a production component.
 
-oauthproxy has been developed to support local testing suites that require multiple independent tests to authenticate with a external token provider using the same credentials.   Many authentication providers implement rate limiting, and where as normally this is a reasonable restriction it can be problematic where multiple tests are all requesting authentication simultaneously.   In these scenarios Oauthproxy acts as a substitute token provider returning a cached copy of the token issues by the down stream provider.   The downstream provider is only called when tokens need to be refreshed.   To use the proxy client applications only need to change their token provider url too the oauthproxy local url. 
+## Install
 
-oauthproxy stores cached tokens and their authentication credentials in memory and does not persist them to disk.   The service only listens on http, which is not encrypted, for localhost connections.   This is don to help ensure non encrypted token traffic is not sent over a non local network.
-
-> Do not send credentials over networks using the HTTP protocol, always use HTTPS
-
-## Installation
-
-oauthproxy source can be installed by running, it requires go version 1.16 or grater installed.
+With Go 1.27.5 or later:
 
 ```sh
-go get -u github.com/nehemming/oauthproxy
+go install github.com/nehemming/oauthproxy@latest
 ```
 
-or by cloning this repository
+Each [release](https://github.com/nehemming/oauthproxy/releases/latest) has
+binaries for Linux, macOS and Windows, and `deb`, `rpm` and `apk` packages.
+
+A container image is published with each release:
 
 ```sh
-git clone https://github.com/nehemming/oauthproxy.git
-cd oauthproxy
-go install ./...
+docker pull ghcr.io/nehemming/oauthproxy
 ```
 
-## Running the service
-
-To run oauthproxy the proxy server:
+## Run the proxy
 
 ```sh
-oauthproxy serve --downstreeam <url-of-auth-provider>
+oauthproxy serve --downstream https://provider.example/tenant
 ```
 
-This will run the server, listening by default on 127.0.0.1:8090 for incoming request and forward these as necessary down stream to the `url-of-auth-provider` provider.
-
-### Request URL's
-
-The service returns Not Found (404) fo all requests except POST requests where the url ends in `/token`.  The request will be rejected if the token request `grant_type` is not `password` too.  If the result of a previous downstream token request is not cached the service will forward the request to the down stream service.   The url of the down stream request is formed by concatenating the inbound request's url path with the `url-of-auth-provider`.  E.g.
+The proxy listens on `127.0.0.1:8090`. Point the tests at it in place of
+the provider:
 
 ```
-inbound req request: http://localhost:8090/v1/token
-url of auth provider: https://provider.com/tenant
-
-down stream request: https://provider.com/tenant/v1/token
+the tests call      http://127.0.0.1:8090/v1/token
+the proxy calls     https://provider.example/tenant/v1/token
 ```
 
-oauthproxy supports requests passing the client ID and client secrets in the header or in the POST body.  The inbound convention will be used with the down stream provider.
+The path and query of each request are added to the downstream URL. The
+host always comes from `--downstream`.
 
-### What is cached?
+### Which requests are answered
 
-The server caches the response and status from the downstream provider.  This includes all status codes below 500, except 429 (too much data).  The reasoning behind this is if the credentials are invalid the response given for them can still be cached.
+| Request | Answer |
+|-|-|
+| `POST` to a path ending in `/token` | The token response, from the cache or the provider |
+| `GET /healthz` | `200` while the proxy is running |
+| Anything else | `404`, or `405` for the wrong method on a path above |
 
-All downstream responses are cached for a finite period of time.  This limit to this period is defined by the config entry `serve.cacheTTL` or OAP_SERVE_CACHETTL environment variable.  The expiry time is calculated by adding the `cacheTTL` duration onto the current UTC time. 
+A token request must be a form post with one `grant_type`. The proxy accepts
+`password`, `client_credentials` and `refresh_token`; `--grant-types` narrows
+the list. Any other grant type is refused with `400 unsupported_grant_type`
+and never reaches the provider.
 
-If a downstream token request is successful (StatusOK) the token's `expiry` value is inspected and this is sooner than the default expiry time, its value is used instead.   Note it cannot extend the cache time beyond the `cacheTTL` time.
+The form is passed to the provider as it was received, including parameters
+the proxy does not know, such as `audience`. Client credentials may be in the
+form or in a Basic `Authorization` header, and are passed on the same way.
 
-A house keeping task runs in the background removing any expired tokens.
+### What is cached
 
-## Request Command
-In addition to running the proxy service `oauthproxy` can send token requests.  This is intended as a simple method of testing connection credentials prior to using the cache.
+Two requests share a cached answer when the provider would see no
+difference between them: the same path, query, client credentials and form.
+
+- A response is kept for `cacheTTL`, 15 minutes by default.
+- A successful response with `expires_in` is kept no longer than the token
+  lasts, less a margin of 30 seconds (or a tenth of the token's life, if
+  that is shorter), so the cache never hands out a token about to expire.
+- Refusals, with a status from 400 to 499, are kept as well. Sending bad
+  credentials again would get the same refusal and count against the rate
+  limit. If the cause of a refusal has been put right at the provider,
+  restart the proxy to forget it.
+- Responses with status 500 and above, 429, and redirects are not kept. The
+  next request tries the provider again.
+
+A response served from the cache is the provider's own body with one
+change: `expires_in` is the time the token has left, in whole seconds, and
+not the time it had when it was issued. A client that works out the expiry
+from it gets the right answer. The response also carries an `Age` header,
+the number of seconds since the provider issued it.
+
+Requests for the same token that arrive together wait for one call to the
+provider. `poolSize` limits how many calls are in progress at once. A call
+waits for its turn no longer than `timeout`, and at most 256 calls may be
+waiting or in progress; beyond either limit the proxy answers `503`.
+
+The cache holds at most 1024 responses. Of the provider's response headers,
+`Content-Type`, `Content-Language`, `WWW-Authenticate`, `Retry-After` and
+`Location` are passed on. Every response is marked `Cache-Control: no-store`.
+
+## Configuration
+
+Each setting is read from its flag, then its environment variable, then the
+configuration file, and otherwise takes its default.
+
+| Flag | Environment variable | File | Default | Meaning |
+|-|-|-|-|-|
+| `--downstream` | `OAP_SERVE_DOWNSTREAM` | `downstream` | none, required | Base URL of the provider |
+| `--address` | `OAP_SERVE_ADDRESS` | `address` | `127.0.0.1` | Address to listen on |
+| `--port` | `OAP_SERVE_PORT` | `port` | `8090` | Port to listen on |
+| `--cache-ttl` | `OAP_SERVE_CACHETTL` | `cacheTTL` | `15` | Longest time a response is cached, in minutes |
+| `--timeout` | `OAP_SERVE_TIMEOUT` | `timeout` | `30` | Time allowed for the provider to answer, in seconds |
+| `--shutdown` | `OAP_SERVE_SHUTDOWN` | `shutdown` | `10` | Time allowed for requests to finish on shutdown, in seconds |
+| `--pool-size` | `OAP_SERVE_POOLSIZE` | `poolSize` | `2` | Calls to the provider allowed at once |
+| `--grant-types` | `OAP_SERVE_GRANTTYPES` | `grantTypes` | `password,client_credentials,refresh_token` | Grant types accepted |
+| `--tls-cert` | `OAP_SERVE_TLSCERT` | `tlsCert` | none | PEM certificate file, to serve HTTPS |
+| `--tls-key` | `OAP_SERVE_TLSKEY` | `tlsKey` | none | PEM private key file for the certificate |
+| `--allow-plain-http` | `OAP_SERVE_ALLOWPLAINHTTP` | `allowPlainHTTP` | `false` | Allow HTTP on an address that is not a loopback address |
+| `--silent` | `OAP_SERVE_SILENT` | `silent` | `false` | Write no log output |
+
+The three times also accept a duration with a unit, such as `90s` or
+`1h30m`.
+
+### Configuration file
+
+`--config` names the file. Without it the proxy looks for `.oauthproxy`,
+`.oauthproxy.yaml` or `.oauthproxy.yml` in the working directory and then in
+the home directory.
+
+```yaml
+serve:
+  downstream: https://provider.example/tenant
+  port: 8090
+  cacheTTL: 15
+  grantTypes: [password, client_credentials]
+```
+
+The file is a `serve:` heading with one indented `name: value` line for each
+setting. Values may be quoted, `#` starts a comment, and a list is written on
+one line in square brackets. That is the whole format: it is a small part of
+YAML, and the proxy reports anything else as an error. A name it does not
+know is an error too, so a misspelling is not silently ignored.
+
+## HTTPS
+
+Give the proxy a certificate and key and it serves HTTPS on its port, and
+no longer HTTP:
 
 ```sh
-oauthproxy request <secrets-json-file>
+oauthproxy serve --downstream https://provider.example/tenant \
+  --tls-cert cert.pem --tls-key key.pem
 ```
 
-The `secrets-json-file` contains the credentials to test and must be in the following format:
+TLS 1.2 is the oldest version accepted.
+
+Token requests carry passwords and client secrets. The proxy therefore
+refuses to serve plain HTTP on any address other than a loopback address.
+To listen elsewhere, configure TLS, or pass `--allow-plain-http` to accept
+that the credentials will cross that network unencrypted.
+
+## Docker
+
+Inside a container the loopback address cannot be reached from outside, so
+the proxy has to listen on all of the container's addresses. Publish the
+port on the host's loopback address only:
+
+```sh
+docker run --rm -p 127.0.0.1:8090:8090 ghcr.io/nehemming/oauthproxy \
+  serve --downstream https://provider.example/tenant \
+  --address 0.0.0.0 --allow-plain-http
+```
+
+The image contains the binary and CA certificates and runs as a user
+without privileges. It has no shell.
+
+## Check a set of credentials
+
+`oauthproxy request` sends one password grant and prints the response. Use
+it to check credentials against the provider, then again through the proxy.
+
+```sh
+oauthproxy request .secrets.json
+```
 
 ```json
 {
   "api": {
-    "tokenUrl": "http://localhost:8090/token",
+    "tokenUrl": "http://127.0.0.1:8090/v1/token",
     "username": "<username>",
     "password": "<password>",
-    "clientId": "<clientID>",
-    "clientSecret": "<secret>",
-    "scopes": [
-      "openid", 
-      "<other>"
-    ]
+    "clientId": "<client id>",
+    "clientSecret": "<client secret>",
+    "scopes": ["openid"]
   }
 }
 ```
 
-The command will output the response from the server.
+The response body is written to standard output, and the command fails if
+the response is not a success. The client ID and secret are sent in a Basic
+header and, if the provider refuses the client, again in the form. Add
+`"authStyle": "header"` or `"authStyle": "body"` to send them one way only.
 
-A standard use case for this tool is to set up the credentials with `tokenUrl` pointing at the downstream providers full URL and test it returns a valid response.
+Take care with a file of credentials. Keep it readable by you alone; the
+command warns if others can read it. This repository's `.gitignore` and
+`.dockerignore` exclude files named `.secrets*`.
 
-Then the `secrets-json-file` can be edited to update the `tokenUrl` t the local cache.  Rerunning the command should produce the same results.
+## Security
 
->Great care should be taken with credentials stored in files.  This facility is intended only for testing authentication. To prevent accidental check in this projects default git ignore and docker ignore rules exclude `.secrets*` files.
+- Credentials are held in memory only while a request is being answered.
+  The cache is keyed by an HMAC-SHA-256 of the request under a random key
+  that is made at start-up and never leaves the process.
+- Cached token responses are held in memory until they expire. Anyone who
+  can read the memory of the process can read them.
+- Anyone who can reach the proxy and knows a set of credentials gets a
+  token for them, as they would from the provider. Keep the proxy on the
+  loopback address, or behind TLS on a network you trust.
+- Credentials, tokens and query strings are never written to the log.
+- A redirect from the provider is passed back to the caller and not
+  followed, so credentials are only ever sent to the configured host.
 
-## Configuration
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
-oauthproxy supports configuration options being passed bv the command line, environment variables or defined in a configuration file.
+## Development
 
-The default config file is called `.oauthproxy` and is located by searching in order the current working directory then the user's home folder.
+```sh
+make check      # lint, test under the race detector, scan for vulnerabilities
+make fuzz       # run each fuzz target for a short time
+make snapshot   # build a full release locally without publishing it
+```
 
-The config file use the YAML format.
-
-### Serve config entries
-
-|entry|env variable|description|
-|-|-|-|
-|downstream|OAP_SERVE_DOWNSTREAM|URL or the down stream service|
-|port|OAP_SERVE_PORT|Port the service listens on localhost for HTTP connections|
-|cacheTTL|OAP_SERVE_CACHETTL|Default period to cache responses from the down stream provider.  Value is in Minutes.  The housekeeping service runs every `cacheTTL` minutes as well.|
-|timeout|OAP_SERVE_TIMEOUT|Timeout period in seconds to wait for responses from the downstream provider| 
-|shutdown|OAP_SERVE_SHUTDOWN|Period of time the service will wait once a `SIGTERM` or `SIGINT` (ctrl-c) signal has been received to complete requests before terminating|
-|silent|OAP_SERVE_SILENT|If set to true the service will not output logging information.  This can be useful when running as part of a test suite as a background service.|
-|poolSize|OAP_SERVE_POOLSIZE|Specifies the number of threads servicing downstream requests,   The default and recommendation is to set this to 2|
-
-## Contributing
-
-We would welcome contributions to this project.  Please read our [CONTRIBUTION](https://github.com/nehemming/oauthproxy/blob/master/CONTRIBUTING.md) file for further details on how you can participate or report any issues.
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-This software is licensed under the [Apache License](http://www.apache.org/licenses/). 
+[Apache License 2.0](LICENSE). Copyright 2018-2026 Neil Hemming.
 
+## Third-party material
 
+oauthproxy is built on the Go standard library alone. It has no other
+dependencies.
 
+| Material | Where it is | Owner | Licence |
+|-|-|-|-|
+| Go standard library | Compiled into every binary | The Go Authors | BSD 3-Clause; the text is in [CREDITS](CREDITS) |
+| Distroless `static` base image | The container image | Google LLC and the Debian project | The image definition is Apache-2.0. The Debian packages in it (`base-files`, `ca-certificates`, `media-types`, `netbase`, `tzdata`) each carry their own licence, under `/usr/share/doc` in the image |
 
+The released archives, Linux packages and container image include `LICENSE`
+and `CREDITS`.
 
+OAuth 2.0 is specified in [RFC 6749](https://www.rfc-editor.org/rfc/rfc6749),
+D. Hardt, Ed., "The OAuth 2.0 Authorization Framework", October 2012. The
+error codes in the proxy's own replies follow section 5.2 of that document.
 
-
-
-
-
-
+Go is a trademark of Google LLC. Docker is a trademark of Docker, Inc. Their
+use here is to describe what this software works with, and implies no
+endorsement.

@@ -1,0 +1,30 @@
+version: 2
+
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "chore(deps)"
+
+  # The workflows pin each action to a commit. This keeps the pins current.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # The Dockerfiles pin each base image to a digest.
+  - package-ecosystem: docker
+    directories:
+      - /
+      - /build
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "chore(deps)"

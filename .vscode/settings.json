@@ -1,11 +1,9 @@
 {
     "cSpell.words": [
-        "Errorln",
-        "Infof",
-        "circleci",
-        "ctxhttp",
-        "dockerbuild",
-        "dockerpublish",
+        "distroless",
+        "golangci",
+        "goreleaser",
+        "govulncheck",
         "nehemming",
         "oauthproxy"
     ]

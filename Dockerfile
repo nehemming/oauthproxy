@@ -1,24 +1,31 @@
-# Self building docker image
-FROM golang:1.16.4-alpine3.13 as builder
-RUN mkdir -p /build
-ADD . /build/
-WORKDIR /build
-RUN apk update && \
-    apk add upx && \
-    CGO_ENABLED=0 GOOS=linux go test ./... && \
-    VERSION=$(cat ./VERSION) && \
-    CGO_ENABLED=0 GOOS=linux go build -a -o oauthproxy -ldflags="-s -w -X main.Version=$VERSION" && \
-    upx oauthproxy
+# Builds oauthproxy from the source in this directory:
+#
+#   docker build -t oauthproxy .
+#
+# The images published with each release are built by GoReleaser from
+# build/release.Dockerfile, which produces the same image.
 
-# generate clean, final image for end users
-FROM alpine:3.13
-WORKDIR /opt/app
-COPY --from=builder /build/oauthproxy .
-USER 1000:1000
-# executable
-ENTRYPOINT [ "./oauthproxy" ]
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 
+WORKDIR /src
+COPY . .
 
+ARG TARGETOS
+ARG TARGETARCH
+ARG VERSION=dev
 
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/oauthproxy .
 
+# The runtime image holds the binary, CA certificates and nothing else: no
+# shell and no package manager. It runs as a user without privileges.
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
+COPY LICENSE CREDITS /licenses/
+COPY --from=build /out/oauthproxy /usr/bin/oauthproxy
+
+USER nonroot:nonroot
+EXPOSE 8090
+
+ENTRYPOINT ["/usr/bin/oauthproxy"]
