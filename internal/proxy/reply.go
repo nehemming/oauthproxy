@@ -1,45 +1,70 @@
-/*
-Copyright © 2018-2021 Neil Hemming
-*/
+// Copyright 2018-2026 Neil Hemming
+// SPDX-License-Identifier: Apache-2.0
 
 package proxy
 
 import (
 	"encoding/json"
 	"net/http"
-
-	"github.com/nehemming/cirocket/pkg/loggee"
+	"time"
 )
 
-func replyServiceUnavailable(w http.ResponseWriter) {
-	err := replyWithError(w, http.StatusServiceUnavailable, "Service unavailable")
-	if err != nil {
-		loggee.Warn(err.Error())
-	}
+const jsonContentType = "application/json;charset=UTF-8"
+
+// Error codes used in the proxy's own replies. Where RFC 6749 section 5.2
+// defines a code for the condition, that code is used.
+const (
+	errInvalidRequest         = "invalid_request"
+	errUnsupportedGrantType   = "unsupported_grant_type"
+	errServerError            = "server_error"
+	errTemporarilyUnavailable = "temporarily_unavailable"
+	errNotFound               = "not_found"
+)
+
+// errorBody is the JSON body of an error reply, in the shape RFC 6749 gives
+// token endpoint errors.
+type errorBody struct {
+	Error       string `json:"error"`
+	Description string `json:"error_description,omitempty"`
 }
 
-func replyNotFound(w http.ResponseWriter) {
-	err := replyWithError(w, http.StatusNotFound, "Not found")
-	if err != nil {
-		loggee.Warn(err.Error())
-	}
+// writeError replies with an error raised by the proxy itself.
+func writeError(w http.ResponseWriter, status int, code, description string) {
+	writeJSON(w, status, errorBody{Error: code, Description: description})
 }
 
-func replyInvalid(w http.ResponseWriter) {
-	err := replyWithError(w, http.StatusBadRequest, "bad request")
+// writeJSON replies with v encoded as JSON.
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	body, err := json.Marshal(v)
 	if err != nil {
-		loggee.Warn(err.Error())
+		// Only the fixed shapes in this package are ever encoded.
+		body = []byte(`{"error":"` + errServerError + `"}`)
+		status = http.StatusInternalServerError
 	}
+
+	header := w.Header()
+	header.Set("Content-Type", jsonContentType)
+	setNoStore(header)
+
+	write(w, status, body)
 }
 
-func replyWithError(w http.ResponseWriter, statusCode int, msg string) error {
-	w.Header().Set("Content-Type", "application/json;charset=UTF-8")
+// setNoStore marks a reply as not to be stored by any HTTP cache, as
+// RFC 6749 section 5.1 requires of token responses.
+func setNoStore(header http.Header) {
+	header.Set("Cache-Control", "no-store")
+	header.Set("Pragma", "no-cache")
+	header.Set("X-Content-Type-Options", "nosniff")
+}
 
-	data := make(map[string]interface{})
-	data["error"] = msg
-	data["error_description"] = msg
-	data["error_code"] = statusCode
+// write sends the status and body, giving a slow client a bounded time to
+// take them.
+func write(w http.ResponseWriter, status int, body []byte) {
+	// Not every ResponseWriter can set a deadline. One that cannot is not
+	// a network connection, and has no slow client to guard against.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(writeTimeout))
 
-	w.WriteHeader(statusCode)
-	return json.NewEncoder(w).Encode(data)
+	w.WriteHeader(status)
+	// A failed write means the client has gone: there is nobody to tell.
+	_, _ = w.Write(body)
 }

@@ -1,171 +1,130 @@
-/*
-Copyright © 2018-2021 Neil Hemming
-*/
+// Copyright 2018-2026 Neil Hemming
+// SPDX-License-Identifier: Apache-2.0
 
 package proxy
 
 import (
+	"strings"
 	"testing"
-	"time"
 )
 
-func TestShutdownGracePeriodMinValue(t *testing.T) {
-	if ShutdownGracePeriodMinValue != 5*time.Second {
-		t.Errorf("ShutdownGracePeriodMinValue expected %d got %d", 5*time.Second, ShutdownGracePeriodMinValue)
+func validSettings() Settings {
+	s := DefaultSettings()
+	s.Endpoint = testEndpoint
+
+	return s
+}
+
+func TestDefaultSettingsNeedOnlyAnEndpoint(t *testing.T) {
+	t.Parallel()
+
+	if err := DefaultSettings().Validate(); err == nil {
+		t.Error("defaults without an endpoint were accepted")
+	}
+
+	if err := validSettings().Validate(); err != nil {
+		t.Errorf("defaults with an endpoint were refused: %v", err)
 	}
 }
 
-func TestDefaultSettings(t *testing.T) {
-	settings := DefaultSettings()
+func TestValidate(t *testing.T) {
+	t.Parallel()
 
-	if settings.CacheTTL != 20*time.Minute {
-		t.Errorf("CacheTTL expected %d got %d", 20*time.Minute, settings.CacheTTL)
-	}
-	if settings.RequestTimeout != 30*time.Second {
-		t.Errorf("RequestTimeout expected %d got %d", 20*time.Minute, settings.RequestTimeout)
-	}
-	if settings.ShutdownGracePeriod != ShutdownGracePeriodMinValue {
-		t.Errorf("ShutdownGracePeriod expected %d got %d", ShutdownGracePeriodMinValue, settings.ShutdownGracePeriod)
-	}
-	if settings.HTTPListenAddr != "127.0.0.1:8090" {
-		t.Errorf("HTTPListenAddr expected %s got %s", "127.0.0.1:8090", settings.HTTPListenAddr)
-	}
-	if settings.PoolSize != 2 {
-		t.Errorf("PoolSize expected %d got %d", 2, settings.PoolSize)
-	}
-}
+	tests := []struct {
+		name   string
+		adjust func(*Settings)
+		want   string // part of the error, or blank when valid
+	}{
+		{"http endpoint", func(s *Settings) { s.Endpoint = "http://localhost:9000" }, ""},
+		{"endpoint without scheme", func(s *Settings) { s.Endpoint = "provider.example" }, "http or https"},
+		{"endpoint with other scheme", func(s *Settings) { s.Endpoint = "file:///etc/passwd" }, "http or https"},
+		{"endpoint without host", func(s *Settings) { s.Endpoint = "https:///path" }, "must name a host"},
+		{"endpoint with credentials", func(s *Settings) { s.Endpoint = "https://user:pw@provider.example" }, "must not contain credentials"},
+		{"endpoint with query", func(s *Settings) { s.Endpoint = "https://provider.example?x=1" }, "query or fragment"},
+		{"endpoint with fragment", func(s *Settings) { s.Endpoint = "https://provider.example#x" }, "query or fragment"},
+		{"endpoint with escaped path", func(s *Settings) { s.Endpoint = "https://provider.example/a%2Fb" }, "escaped characters"},
+		{"endpoint unparseable", func(s *Settings) { s.Endpoint = "https://pro vider.example" }, "not a valid URL"},
 
-func TestWithEndpoint(t *testing.T) {
-	settings := DefaultSettings()
+		{"no listen address", func(s *Settings) { s.ListenAddr = "" }, "no listen address"},
+		{"listen address without port", func(s *Settings) { s.ListenAddr = "127.0.0.1" }, "not host:port"},
+		{"localhost", func(s *Settings) { s.ListenAddr = "localhost:8090" }, ""},
+		{"ipv6 loopback", func(s *Settings) { s.ListenAddr = "[::1]:8090" }, ""},
+		{"all interfaces", func(s *Settings) { s.ListenAddr = ":8090" }, "refusing to serve plain HTTP"},
+		{"unspecified address", func(s *Settings) { s.ListenAddr = "0.0.0.0:8090" }, "refusing to serve plain HTTP"},
+		{"public address", func(s *Settings) { s.ListenAddr = "192.0.2.1:8090" }, "refusing to serve plain HTTP"},
+		{"public address allowed", func(s *Settings) { s.ListenAddr, s.AllowPlainHTTP = "0.0.0.0:8090", true }, ""},
+		{"public address with TLS", func(s *Settings) {
+			s.ListenAddr, s.TLSCertFile, s.TLSKeyFile = "0.0.0.0:8090", "cert.pem", "key.pem"
+		}, ""},
+		{"certificate without key", func(s *Settings) { s.TLSCertFile = "cert.pem" }, "both a certificate file and a key file"},
+		{"key without certificate", func(s *Settings) { s.TLSKeyFile = "key.pem" }, "both a certificate file and a key file"},
 
-	settingsWithEndpoint := settings.WithEndpoint("test:99")
-
-	if settings.Endpoint != "" {
-		t.Errorf("Default Endpoint expected empty got %s", settings.Endpoint)
-	}
-
-	if settingsWithEndpoint.Endpoint != "test:99" {
-		t.Errorf("Endpoint expected %s got %s", "test:99", settingsWithEndpoint.Endpoint)
-	}
-}
-
-func TestWithHTTPPort(t *testing.T) {
-	settings := DefaultSettings()
-
-	settingsWithPort := settings.WithHTTPPort(9990)
-
-	if settings.HTTPListenAddr != "127.0.0.1:8090" {
-		t.Errorf("Default HTTPListenAddr expected %s got %s", "127.0.0.1:8090", settings.HTTPListenAddr)
+		{"zero cache TTL", func(s *Settings) { s.CacheTTL = 0 }, "cache TTL"},
+		{"negative request timeout", func(s *Settings) { s.RequestTimeout = -1 }, "request timeout"},
+		{"zero shutdown grace", func(s *Settings) { s.ShutdownGracePeriod = 0 }, "shutdown grace period"},
+		{"zero pool", func(s *Settings) { s.PoolSize = 0 }, "pool size"},
+		{"zero cache size", func(s *Settings) { s.MaxEntries = 0 }, "cache size"},
+		{"no grant types", func(s *Settings) { s.GrantTypes = nil }, "at least one grant type"},
+		{"blank grant type", func(s *Settings) { s.GrantTypes = []string{""} }, "cannot be blank"},
 	}
 
-	if settingsWithPort.HTTPListenAddr != "127.0.0.1:9990" {
-		t.Errorf("HTTPListenAddr expected %s got %s", "127.0.0.1:9990", settingsWithPort.HTTPListenAddr)
-	}
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-func TestWithHTTPPortWithSinglePart(t *testing.T) {
-	settings := DefaultSettings()
+			s := validSettings()
+			tt.adjust(&s)
 
-	settings.HTTPListenAddr = "8080"
+			err := s.Validate()
 
-	settingsWithPort := settings.WithHTTPPort(9990)
-
-	if settingsWithPort.HTTPListenAddr != "127.0.0.1:9990" {
-		t.Errorf("HTTPListenAddr expected %s got %s", "127.0.0.1:9990", settingsWithPort.HTTPListenAddr)
-	}
-}
-
-func TestWWithLogger(t *testing.T) {
-	settings := DefaultSettings()
-
-	if settings.Logger != nil {
-		t.Error("Default logger not nil")
-	}
-
-	fn := func(bool, string, ...interface{}) {}
-
-	settingsWithLogger := settings.WithLogger(fn)
-
-	if settingsWithLogger.Logger == nil {
-		t.Error("Logger is nil")
+			switch {
+			case tt.want == "" && err != nil:
+				t.Errorf("refused: %v", err)
+			case tt.want != "" && err == nil:
+				t.Errorf("accepted, want error containing %q", tt.want)
+			case tt.want != "" && !strings.Contains(err.Error(), tt.want):
+				t.Errorf("error = %q, want it to contain %q", err, tt.want)
+			}
+		})
 	}
 }
 
-func TestDefaultSettingsValidateSettingsFails(t *testing.T) {
-	settings := DefaultSettings()
+func TestValidateReportsEveryProblem(t *testing.T) {
+	t.Parallel()
 
-	err := settings.validateSettings()
-
+	err := Settings{}.Validate()
 	if err == nil {
-		t.Error("DefaultSettings validated, expected an error as no endpoint")
+		t.Fatal("empty settings were accepted")
+	}
+
+	for _, want := range []string{"endpoint", "listen address", "cache TTL", "request timeout", "pool size"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
 	}
 }
 
-func TestValidateSettingsSucceeds(t *testing.T) {
-	settings := DefaultSettings().WithEndpoint("test")
+func TestValidateDoesNotRepeatEndpointPassword(t *testing.T) {
+	t.Parallel()
 
-	err := settings.validateSettings()
-	if err != nil {
-		t.Error("DefaultSettings WithEndpoint has error", err)
+	for _, endpoint := range []string{"https://user:hunter2@provider.example", "https://user:hunter2@pro vider"} {
+		s := validSettings()
+		s.Endpoint = endpoint
+
+		err := s.Validate()
+		if err == nil {
+			t.Fatalf("%q was accepted", endpoint)
+		}
+		if strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("error repeats the password: %v", err)
+		}
 	}
 }
 
-func TestValidateSettingsBadCacheTTLFails(t *testing.T) {
-	settings := DefaultSettings().WithEndpoint("test")
+func TestNewRefusesInvalidSettings(t *testing.T) {
+	t.Parallel()
 
-	settings.CacheTTL = CacheTTLMinValue - 1
-
-	err := settings.validateSettings()
-
-	if err == nil {
-		t.Error("Bad CacheTTL not caught")
-	}
-}
-
-func TestValidateSettingsBadRequestTimeoutFails(t *testing.T) {
-	settings := DefaultSettings().WithEndpoint("test")
-
-	settings.RequestTimeout = RequestTimeoutMinValue - 1
-
-	err := settings.validateSettings()
-
-	if err == nil {
-		t.Error("Bad RequestTimeout not caught")
-	}
-}
-
-func TestValidateSettingsBadPoolSizeFails(t *testing.T) {
-	settings := DefaultSettings().WithEndpoint("test")
-
-	settings.PoolSize = 0
-
-	err := settings.validateSettings()
-
-	if err == nil {
-		t.Error("Bad RequestTimeout not caught")
-	}
-}
-
-func TestValidateSettingsBadShutdownGracePeriodFails(t *testing.T) {
-	settings := DefaultSettings().WithEndpoint("test")
-
-	settings.ShutdownGracePeriod = ShutdownGracePeriodMinValue - 1
-
-	err := settings.validateSettings()
-
-	if err == nil {
-		t.Error("Bad ShutdownGracePeriod not caught")
-	}
-}
-
-func TestValidateSettingsBadHTTPListenAddrFails(t *testing.T) {
-	settings := DefaultSettings().WithEndpoint("test")
-
-	settings.HTTPListenAddr = ""
-
-	err := settings.validateSettings()
-
-	if err == nil {
-		t.Error("Bad HTTPListenAddr not caught")
+	if _, err := New(Settings{}); err == nil {
+		t.Error("New accepted empty settings")
 	}
 }

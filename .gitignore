@@ -1,9 +1,18 @@
-oauthproxy
-.oauthproxy
+# Built binaries
+/oauthproxy
 *.exe
+__debug_bin*
+
+# Test and coverage output
 *.out
-/vendor/
+
+# Release output
+/dist/
+
+# Local configuration and credentials, which must never be committed
+.oauthproxy
+.oauthproxy.yaml
+.oauthproxy.yml
 .secrets*
-.__debug_bin
-/.dist
-/.artifacts
+
+/vendor/

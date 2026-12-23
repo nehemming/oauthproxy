@@ -1,0 +1,7 @@
+go test fuzz v1
+string("POST")
+string("0/token")
+string("0")
+string("AppliCAtion/X-www-form-urlenCoded")
+string("grant_type=password")
+string("")

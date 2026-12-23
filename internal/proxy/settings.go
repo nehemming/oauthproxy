@@ -1,127 +1,199 @@
-/*
-Copyright © 2018-2021 Neil Hemming
-*/
+// Copyright 2018-2026 Neil Hemming
+// SPDX-License-Identifier: Apache-2.0
 
 package proxy
 
 import (
 	"errors"
 	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
-
-	multierror "github.com/hashicorp/go-multierror"
 )
 
+// Defaults used by DefaultSettings.
 const (
-	// CacheTTLMinValue is the smallest time permitted by the service for cached tokens.
-	CacheTTLMinValue = 10 * time.Minute
-
-	// RequestTimeoutMinValue is the smallest time permitted for request timeouts to down stream systems.
-	RequestTimeoutMinValue = 10 * time.Second
-
-	// ShutdownGracePeriodMinValue is the smallest period of time the service can be configured to wait for a graceful exit.
-	ShutdownGracePeriodMinValue = 5 * time.Second
+	DefaultListenAddr          = "127.0.0.1:8090"
+	DefaultCacheTTL            = 15 * time.Minute
+	DefaultRequestTimeout      = 30 * time.Second
+	DefaultShutdownGracePeriod = 10 * time.Second
+	DefaultPoolSize            = 2
+	DefaultMaxEntries          = 1024
 )
 
-type (
-	// LoggerFunc logging function.
-	LoggerFunc func(bool, string, ...interface{})
-
-	// Settings contains the proxy services settings.
-	Settings struct {
-		// CacheTTL how long a item remains valid in the cache
-		CacheTTL time.Duration
-
-		// RequestTimeout timeout period for a down sstream request
-		RequestTimeout time.Duration
-
-		// ShutdownGracePeriod how long to wait for shutdown
-		ShutdownGracePeriod time.Duration
-
-		// HTTPListenAddr address and port to listen on
-		HTTPListenAddr string
-
-		// Downstream endpoint
-		Endpoint string
-
-		// Logger recices bogging messages from the service
-		Logger LoggerFunc
-
-		// PoolSize is the number of go routines servicing downstream requests
-		PoolSize int
-	}
+// Grant types the proxy can cache. Each is a request that the provider
+// answers the same way every time it is sent, within the life of a token.
+const (
+	GrantPassword          = "password"
+	GrantClientCredentials = "client_credentials"
+	GrantRefreshToken      = "refresh_token"
 )
 
-// DefaultSettings returns the default settings for the service.
+// Settings configures the proxy service.
+type Settings struct {
+	// Endpoint is the base URL of the downstream token provider. The path
+	// of each inbound request is appended to it.
+	Endpoint string
+
+	// ListenAddr is the host and port the service listens on.
+	ListenAddr string
+
+	// TLSCertFile and TLSKeyFile name a PEM certificate and its private
+	// key. When both are set the service listens for HTTPS and not HTTP.
+	TLSCertFile string
+	TLSKeyFile  string
+
+	// AllowPlainHTTP permits listening for HTTP on an address that is not
+	// a loopback address. Without it such a configuration is refused,
+	// because credentials would cross the network unencrypted.
+	AllowPlainHTTP bool
+
+	// CacheTTL is the longest a downstream response stays in the cache.
+	CacheTTL time.Duration
+
+	// RequestTimeout bounds each request to the downstream provider.
+	RequestTimeout time.Duration
+
+	// ShutdownGracePeriod is how long in-flight requests are given to
+	// finish once shutdown starts.
+	ShutdownGracePeriod time.Duration
+
+	// PoolSize is the number of downstream requests allowed at once.
+	PoolSize int
+
+	// MaxEntries caps the number of cached responses.
+	MaxEntries int
+
+	// GrantTypes lists the grant_type values the proxy accepts.
+	GrantTypes []string
+
+	// Logger receives the service's log records. Nil discards them.
+	Logger *slog.Logger
+
+	// Transport sends the downstream requests. Nil selects a transport
+	// with the service's own timeouts and TLS settings.
+	Transport http.RoundTripper
+}
+
+// DefaultSettings returns the default settings for the service. The
+// endpoint has no default and must be set before the settings are valid.
 func DefaultSettings() Settings {
 	return Settings{
-		CacheTTL:            20 * time.Minute,
-		RequestTimeout:      30 * time.Second,
-		ShutdownGracePeriod: ShutdownGracePeriodMinValue,
-		HTTPListenAddr:      "127.0.0.1:8090",
-		PoolSize:            2,
+		ListenAddr:          DefaultListenAddr,
+		CacheTTL:            DefaultCacheTTL,
+		RequestTimeout:      DefaultRequestTimeout,
+		ShutdownGracePeriod: DefaultShutdownGracePeriod,
+		PoolSize:            DefaultPoolSize,
+		MaxEntries:          DefaultMaxEntries,
+		GrantTypes:          []string{GrantPassword, GrantClientCredentials, GrantRefreshToken},
 	}
 }
 
-// WithEndpoint sets the down stream oauth services endpoint, the request path is appended to this setting.
-func (settings Settings) WithEndpoint(endpoint string) Settings {
-	if endpoint != "" {
-		settings.Endpoint = endpoint
+// Validate reports every problem with the settings, joined into one error.
+func (s Settings) Validate() error {
+	var errs []error
+
+	if _, err := parseEndpoint(s.Endpoint); err != nil {
+		errs = append(errs, err)
 	}
 
-	return settings
+	errs = append(errs, s.validateListener()...)
+
+	if s.CacheTTL <= 0 {
+		errs = append(errs, errors.New("cache TTL must be greater than zero"))
+	}
+	if s.RequestTimeout <= 0 {
+		errs = append(errs, errors.New("request timeout must be greater than zero"))
+	}
+	if s.ShutdownGracePeriod <= 0 {
+		errs = append(errs, errors.New("shutdown grace period must be greater than zero"))
+	}
+	if s.PoolSize < 1 {
+		errs = append(errs, errors.New("pool size must be at least 1"))
+	}
+	if s.MaxEntries < 1 {
+		errs = append(errs, errors.New("cache size must be at least 1"))
+	}
+
+	if len(s.GrantTypes) == 0 {
+		errs = append(errs, errors.New("at least one grant type must be allowed"))
+	}
+	if slices.Contains(s.GrantTypes, "") {
+		errs = append(errs, errors.New("grant types cannot be blank"))
+	}
+
+	return errors.Join(errs...)
 }
 
-// WithHTTPPort creates a new settings with the HTTP port set to the passed value.
-func (settings Settings) WithHTTPPort(port uint) Settings {
-	if port != 0 {
-		parts := strings.Split(settings.HTTPListenAddr, ":")
-		if len(parts) == 2 {
-			settings.HTTPListenAddr = fmt.Sprintf("%s:%d", parts[0], port)
-		} else {
-			settings.HTTPListenAddr = fmt.Sprintf("127.0.0.1:%d", port)
-		}
+// validateListener checks the listen address and the TLS files together,
+// since whether plain HTTP is acceptable depends on both.
+func (s Settings) validateListener() []error {
+	var errs []error
+
+	if (s.TLSCertFile == "") != (s.TLSKeyFile == "") {
+		errs = append(errs, errors.New("TLS needs both a certificate file and a key file"))
 	}
 
-	return settings
+	host, _, err := net.SplitHostPort(s.ListenAddr)
+	switch {
+	case s.ListenAddr == "":
+		errs = append(errs, errors.New("no listen address provided"))
+	case err != nil:
+		errs = append(errs, fmt.Errorf("listen address %q is not host:port: %w", s.ListenAddr, err))
+	case !s.tlsEnabled() && !s.AllowPlainHTTP && !isLoopback(host):
+		errs = append(errs, fmt.Errorf(
+			"refusing to serve plain HTTP on %q, which is not a loopback address: "+
+				"configure a TLS certificate and key, or allow plain HTTP explicitly", s.ListenAddr))
+	}
+
+	return errs
 }
 
-// WithLogger creates anew settings with the passed logger function used for logging.
-func (settings Settings) WithLogger(logger LoggerFunc) Settings {
-	if logger != nil {
-		settings.Logger = logger
-	}
-
-	return settings
+func (s Settings) tlsEnabled() bool {
+	return s.TLSCertFile != "" && s.TLSKeyFile != ""
 }
 
-func (settings Settings) validateSettings() error {
-	var result error
-
-	if settings.CacheTTL < CacheTTLMinValue {
-		result = multierror.Append(result, fmt.Errorf("cache TTL must be longer than %d minutes", CacheTTLMinValue/time.Minute))
+// parseEndpoint checks the downstream base URL and returns it parsed.
+func parseEndpoint(endpoint string) (*url.URL, error) {
+	if endpoint == "" {
+		return nil, errors.New("downstream endpoint cannot be blank")
 	}
 
-	if settings.RequestTimeout < RequestTimeoutMinValue {
-		result = multierror.Append(result, fmt.Errorf("request timeout must be longer than %d seconds", RequestTimeoutMinValue/time.Second))
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		// The parse error repeats the URL, which could carry a password.
+		return nil, errors.New("downstream endpoint is not a valid URL")
 	}
 
-	if settings.ShutdownGracePeriod < ShutdownGracePeriodMinValue {
-		result = multierror.Append(result, fmt.Errorf("seervice shutdown grace period must be longer than %d seconds", ShutdownGracePeriodMinValue/time.Second))
+	switch {
+	case u.Scheme != "http" && u.Scheme != "https":
+		return nil, errors.New("downstream endpoint must be an http or https URL")
+	case u.Host == "":
+		return nil, errors.New("downstream endpoint must name a host")
+	case u.User != nil:
+		return nil, errors.New("downstream endpoint must not contain credentials")
+	case u.RawQuery != "" || u.Fragment != "":
+		return nil, errors.New("downstream endpoint must not have a query or fragment")
+	case u.RawPath != "":
+		// The request path is appended to the decoded path, which would
+		// lose an escape such as %2F.
+		return nil, errors.New("downstream endpoint path must not contain escaped characters")
 	}
 
-	if settings.HTTPListenAddr == "" {
-		result = multierror.Append(result, errors.New("no listen address provided"))
+	return u, nil
+}
+
+// isLoopback reports whether host can only be reached from this machine.
+func isLoopback(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
 	}
 
-	if settings.Endpoint == "" {
-		result = multierror.Append(result, errors.New("endpoint cannot be blank"))
-	}
+	ip := net.ParseIP(host)
 
-	if settings.PoolSize < 1 {
-		result = multierror.Append(result, fmt.Errorf("pool size must be bigger than %d", 1))
-	}
-
-	return result
+	return ip != nil && ip.IsLoopback()
 }

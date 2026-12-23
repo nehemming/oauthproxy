@@ -1,0 +1,3 @@
+# Keep line endings as LF on every platform. The fuzz corpus under testdata
+# is read byte for byte and does not survive conversion to CRLF.
+* text=auto eol=lf

@@ -1,0 +1,84 @@
+# GoReleaser configuration, run by .github/workflows/release.yml when a
+# version tag is pushed.
+#
+#   goreleaser check                        validates this file
+#   goreleaser release --snapshot --clean   builds everything, publishes nothing
+version: 2
+
+project_name: oauthproxy
+
+builds:
+  - id: oauthproxy
+    binary: oauthproxy
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    # The same source builds the same binary: no local paths, and file
+    # times taken from the commit.
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }} -X main.commit={{ .FullCommit }} -X main.date={{ .CommitDate }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ title .Os }}_{{ if eq .Arch "amd64" }}x86_64{{ else }}{{ .Arch }}{{ end }}
+    files:
+      - LICENSE
+      - CREDITS
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+nfpms:
+  - package_name: oauthproxy
+    homepage: https://github.com/nehemming/oauthproxy
+    maintainer: Neil Hemming <neil@nehemming.uk>
+    description: A caching proxy for OAuth 2.0 token requests.
+    license: Apache-2.0
+    formats:
+      - deb
+      - rpm
+      - apk
+    bindir: /usr/bin
+    contents:
+      - src: LICENSE
+        dst: /usr/share/doc/oauthproxy/LICENSE
+      - src: CREDITS
+        dst: /usr/share/doc/oauthproxy/CREDITS
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot"
+
+changelog:
+  sort: asc
+  groups:
+    - title: Features
+      regexp: '^feat(\(.+\))?!?:'
+      order: 0
+    - title: Fixes
+      regexp: '^fix(\(.+\))?!?:'
+      order: 1
+    - title: Other changes
+      order: 9
+  filters:
+    exclude:
+      - '^chore(\(.+\))?:'
+      - '^ci(\(.+\))?:'
+      - '^docs(\(.+\))?:'
+      - '^test(\(.+\))?:'
+
+release:
+  prerelease: auto
